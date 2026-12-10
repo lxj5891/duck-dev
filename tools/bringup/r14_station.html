@@ -1,0 +1,55 @@
+<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>躺平鸭 · SD 卡刷写</title>
+<style>
+:root{color-scheme:dark;font:16px/1.55 system-ui,"PingFang SC",sans-serif;background:#201c18;color:#f7f2e7}*{box-sizing:border-box}body{max-width:760px;margin:0 auto;padding:clamp(20px,6vw,64px) 20px}header{display:flex;align-items:center;gap:12px;padding-bottom:20px;border-bottom:1px solid #51483b;font-weight:700}.mark{border-radius:9px;background:#f5cf77;color:#302416;padding:5px 11px}h1{font-size:clamp(25px,6vw,38px);margin:26px 0 2px}p{margin:0 0 16px;color:#d1c4af}section{background:#292520;border:1px solid #51483b;border-radius:14px;padding:20px;margin-top:15px}h2{font-size:15px;color:#dbc9a8;margin:0 0 8px}strong{font-size:21px}small{display:block;overflow-wrap:anywhere;color:#cabfae}button{background:#f5cf77;color:#292117;border:0;padding:12px 18px;border-radius:9px;font:inherit;font-weight:700;cursor:pointer;margin-top:12px}button:disabled{opacity:.45;cursor:not-allowed}button:focus-visible{outline:3px solid white;outline-offset:3px}progress{accent-color:#f5cf77;width:100%;height:12px}#err{color:#ffb3a7}details{margin-top:8px}summary{cursor:pointer}#phase{font-weight:600}.card-tools{display:flex;gap:10px;align-items:stretch;margin:4px 0 10px}.card-tools select,.card-tools button{font:inherit;border:1px solid #695e4b;border-radius:8px;color:#f7f2e7;background:#312b24;min-height:44px}.card-tools select{flex:1;min-width:0;padding:8px}.card-tools button{margin:0;padding:6px 12px}.card-tools select:disabled{opacity:.84}.card-tools select:focus-visible{outline:2px solid #f5cf77}#hint{color:#f5cf77;margin-bottom:4px}</style>
+<header><span class="mark">鸭</span>躺平鸭 · 生产工具</header><h1>SD 卡刷写</h1><p>新卡、旧卡都一样：选卡，点击刷入，等校验通过后取卡。</p>
+<section><h2>固件</h2><strong>R14 独立版</strong><small>HD-1910 · 1 GB 主板 · 9.50 GB 镜像</small><details><summary>查看校验值</summary><small id="digest"></small></details></section>
+<section><h2><label for="target">选择目标 SD 卡</label></h2><div class="card-tools"><select id="target" aria-describedby="hint" disabled><option>正在识别…</option></select><button type="button" id="refresh">刷新列表</button></div><small id="hint" role="status"></small><small>原分区和文件将被新镜像替换。只清理卡末尾的分区信息，不整卡写零；刷完后完整读回 9.50 GB 镜像。</small><button id="write" disabled>快速刷入此卡</button><div id="err" role="alert"></div></section>
+<section><h2>工位状态</h2><div id="phase" aria-live="polite">等待插卡</div><progress id="bar" max="100" value="0"></progress><small id="detail"></small></section>
+<script>
+const $=id=>document.getElementById(id),picker=$('target');
+let snapshot=null,choice='',optionsSig='',sending=false,manual=false,needsChoice=false,pollId=0;
+const key=c=>c.disk+':'+c.slot;
+const cardText=c=>[c.name||'SD 卡',(c.size/1e9).toFixed(1)+' GB',c.disk].join(' · ')+(c.verified?'（已校验）':'');
+function controls(){
+ const j=snapshot.job,cards=snapshot.cards,card=cards.find(c=>key(c)===choice);
+ picker.disabled=sending||j.busy||!cards.length;
+ $('write').disabled=sending||j.busy||!card;
+ $('refresh').disabled=sending||j.busy;
+ $('write').textContent=j.busy?'正在处理此卡':sending?'正在提交…':'快速刷入此卡';
+ $('hint').textContent=j.busy?(j.phase==='等待本机写盘授权'?'若启动终端提示，请输入 Mac 登录密码；保持插卡。':'正在处理 '+(j.disk||'本卡')+'，请勿拔卡。'):!cards.length?'请插入读卡器，识别后会在这里显示。':card?.verified?'此卡以前已校验；点击刷入会重新覆盖。':!card?(needsChoice?'卡列表已变化，请重新选择目标。':'请选择一张目标卡，再点击刷入。'):'当前目标：'+card.disk+'。请核对容量和盘号。';
+}
+function show(s){
+ const prior=snapshot; snapshot=s;const j=s.job,cards=s.cards;
+ const visible=j.busy&&j.card?[j.card]:cards;
+ const sig=JSON.stringify([!!j.busy,visible.map(c=>[key(c),cardText(c)])]);
+ if(sig!==optionsSig){
+  const wanted=choice;
+  picker.replaceChildren();
+  if(!j.busy)picker.add(new Option(cards.length?'请选择目标卡':'未检测到可写 SD 卡',''));
+  for(const c of visible)picker.add(new Option(cardText(c),key(c)));
+  if(j.busy){choice=j.card?key(j.card):'';needsChoice=false;}
+  else if(!cards.length){choice='';manual=false;needsChoice=false;}
+  else if(wanted&&!cards.some(c=>key(c)===wanted)&&!prior?.job.busy){choice='';manual=false;needsChoice=true;}
+  else if(cards.length===1&&!needsChoice){choice=key(cards[0]);}
+  else if(!manual||!cards.some(c=>key(c)===wanted)){choice='';}
+  picker.value=choice;optionsSig=sig;
+ }
+ controls();$('digest').textContent=s.sha256;
+ $('phase').textContent=(j.phase||'就绪')+(j.busy&&j.percent?' · '+j.percent+'%':'');$('bar').value=j.percent||0;
+ $('detail').textContent=j.busy&&j.mib_s?j.mib_s+' MiB/s · 本阶段约剩 '+(j.eta_s>=60?Math.ceil(j.eta_s/60)+' 分钟':j.eta_s+' 秒')+(j.phase==='清理并核对镜像外空间'?'；之后还需读回校验。':''):j.phase?.startsWith('未放行')?'本次未通过校验，请勿装机。':!j.busy&&s.last_receipt?'上次读回一致：'+s.last_receipt.disk+' · '+s.last_receipt.time:'';
+}
+async function poll(){
+ const id=++pollId;
+ try{const r=await fetch('/status',{cache:'no-store'});if(!r.ok)throw Error();const s=await r.json();if(id===pollId){if(s.instance&&s.instance!=='__INSTANCE__'){location.reload();return;}show(s);}}
+ catch(e){if(id!==pollId)return;snapshot=null;picker.disabled=true;$('write').disabled=true;$('phase').textContent='工位未连接，请打开启动程序。';}
+}
+picker.onchange=()=>{choice=picker.value;manual=!!choice;needsChoice=!choice;$('err').textContent='';controls()};
+$('refresh').onclick=poll;
+async function writeSelected(){const c=snapshot?.cards.find(c=>key(c)===choice);
+ if(!c||sending||snapshot.job.busy)return;sending=true;controls();$('err').textContent='';
+ try{const r=await fetch('/write',{method:'POST',headers:{'Content-Type':'application/json','X-Station':'__TOKEN__'},body:JSON.stringify({disk:c.disk,slot:c.slot,mode:'quick-format',attempt:crypto.randomUUID()})});
+ const a=await r.json();if(!r.ok)throw Error(a.error||'未开始写入');}
+ catch(e){$('err').textContent=e.message}finally{await poll();sending=false;if(snapshot)controls()}};
+$('write').onclick=writeSelected;
+(async function update(){await poll();setTimeout(update,1400)})();
+</script></html>

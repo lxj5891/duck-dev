@@ -1,0 +1,926 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#fff8e8">
+<title>躺平鸭遥控器</title>
+<!--
+  The robot's console. One file, no build step, no dependencies — `mediad` embeds this page and
+  serves it, so reaching it is an address and not a command:
+
+      http://<robot>:8080/          — or `duckctl open`, which finds the robot for you
+
+  **The robot serves it, and that is what makes the signalling target derivable.** The page was
+  served by the robot it is about to talk to, so the host is `location.hostname` and the port is
+  filled in by mediad as it serves (see SERVED_PORT below). Nothing is typed, and nothing here
+  holds a second copy of the port — or of the API version the skew banner compares against.
+
+  It speaks gst-plugins-rs's signalling protocol directly rather than using its gstwebrtc-api
+  JS library, for one reason: a client that needs npm is a client nobody runs. The protocol is
+  small and the exact shapes are below, read off net/webrtc/protocol at 0.15.3.
+
+  **One file is a constraint, not an accident** — it is what makes this runnable at all. If it
+  outgrows one file it becomes three (index.html, app.js, app.css, three `include_str!`s), still
+  with no build step and still with no npm.
+
+  Served over http, never https: ws:// from an https page is mixed content and blocked outright,
+  and a robot on a LAN has no certificate to offer wss. docs/design/webrtc-console.md §1.3 says
+  what that costs — a microphone, and on some browsers a gamepad — and when it changes.
+
+  Opening this file from a checkout still works for development: with no port substituted it
+  falls back to 8443, and the host comes from wherever it is served. A file:// page cannot reach
+  a robot at all — Chrome's Private Network Access blocks requests from an opaque origin to a
+  private address — so serve it, or let the robot serve it.
+
+  What it drives is what `mediad/src/route.rs` permits, and no more. The two calls it refuses are
+  in the console drawer at the bottom, because they prove the route table is consulted rather than
+  drive the robot.
+-->
+<style>
+  :root { color-scheme: light; --bg:#fff8e8; --paper:#fffdf7; --ink:#352a20; --quiet:#716357; --line:#e5d9bf; --gold:#ffce54; --fill:#f7f0df; }
+  * { box-sizing:border-box; }
+  [hidden] { display:none !important; }
+  html { background:var(--bg); color:var(--ink); }
+  body { margin:auto; max-width:1140px; padding:clamp(12px,3vw,36px); padding-left:max(clamp(12px,3vw,36px),env(safe-area-inset-left)); padding-right:max(clamp(12px,3vw,36px),env(safe-area-inset-right)); padding-bottom:max(18px,env(safe-area-inset-bottom)); font:15px/1.5 system-ui,"PingFang SC","Microsoft YaHei",sans-serif; }
+  h1,h2,p { margin:0; } h1 { font-size:clamp(21px,3vw,29px); line-height:1.2; }
+  h2 { font-size:17px; margin-bottom:12px; }
+  button,select,input { font:inherit; color:var(--ink); background:var(--paper); border:1px solid var(--line); border-radius:10px; min-height:44px; min-width:0; padding:7px 12px; }
+  button { font-weight:650; cursor:pointer; touch-action:manipulation; }
+  button:active { background:var(--fill); } :focus-visible { outline:3px solid #995000; outline-offset:2px; }
+  button:disabled { opacity:.55; } .primary { border-color:#dfae35; background:var(--gold); }
+  .primary:active { background:#e9b73d; }
+  header { display:grid; grid-template-columns:auto minmax(0,1fr) auto; align-items:center; gap:12px; padding:4px 0 17px; }
+  .mark { width:43px; height:43px; background:var(--gold); border-radius:14px; display:grid; place-items:center; }
+  .sub,.hint,.dim { color:var(--quiet); } .sub,.hint { font-size:13px; } .sub { overflow-wrap:anywhere; }
+  #connect { min-width:88px; }
+  #banner { margin:0 0 12px; padding:10px 14px; border-left:3px solid #c58313; background:#fff0c7; }
+  main { display:grid; grid-template-columns:minmax(0,1.18fr) minmax(0,1fr); gap:12px; align-items:start; }
+  section,details { min-width:0; border:1px solid var(--line); background:var(--paper); border-radius:16px; padding:clamp(12px,2vw,20px); }
+  .row,.status,.stats { display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  .section-head { display:flex; align-items:center; justify-content:space-between; gap:6px; flex-wrap:wrap; margin-bottom:10px; }
+  .section-head h2 { margin:0; } .status { gap:4px; } .pill { padding:3px 8px; border-radius:7px; background:var(--fill); color:var(--quiet); font-size:12px; }
+  .in { color:#24704b; } .out { color:#235b92; } .bad { color:#aa322c; } .warn { color:#86590c; }
+  .pill.in { background:#e3f3e7; } .pill.bad { background:#fce8e2; }
+  .view { background:#232524; border-radius:11px; overflow:hidden; display:grid; place-items:center; position:relative; }
+  #videobox { position:relative; width:100%; max-width:100%; line-height:0; container-type:size; aspect-ratio:16/9; }
+  #videobox > video { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); width:100%; height:100%; background:#232524; display:block; touch-action:none; cursor:crosshair; }
+  #videobox > video.turn90,#videobox > video.turn270 { width:100cqh; height:100cqw; }
+  #videobox > video.turn90 { transform:translate(-50%,-50%) rotate(90deg); }
+  #videobox > video.turn270 { transform:translate(-50%,-50%) rotate(-90deg); }
+  #videobox > video.turn180 { transform:translate(-50%,-50%) rotate(180deg); }
+  #videobox > svg { position:absolute; inset:0; width:100%; height:100%; pointer-events:none; }
+  #boxes rect { fill:none; stroke:#00e676; stroke-width:2; vector-effect:non-scaling-stroke; }
+  #boxes text { fill:#00e676; font:600 11px monospace; }
+  #video-empty { position:absolute; pointer-events:none; color:#e4e5df; display:grid; justify-items:center; gap:8px; font-size:13px; }
+  .stats { gap:4px 14px; margin-top:10px; font-size:12px; font-variant-numeric:tabular-nums; }
+  .stats b { color:var(--quiet); font-weight:500; }
+  .hint { margin-top:10px; }
+  .pads { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); align-items:center; gap:14px; justify-items:center; }
+  .pad-group { width:100%; text-align:center; min-width:0; }
+  .pad-label { font-size:13px; color:var(--quiet); margin-bottom:6px; }
+  .pad { position:relative; margin:auto; border:1px solid #d3bd91; background-color:#faf1db; touch-action:none; user-select:none; -webkit-user-select:none; -webkit-touch-callout:none; }
+  #pad-move { width:min(100%,148px); aspect-ratio:1; border-radius:28%; background-image:linear-gradient(90deg,transparent calc(50% - .5px),#e1cfaa 50%,transparent calc(50% + 1px)),linear-gradient(transparent calc(50% - .5px),#e1cfaa 50%,transparent calc(50% + 1px)); }
+  #pad-turn { width:min(100%,164px); height:54px; border-radius:28px; }
+  .dir { position:absolute; color:#846a3a; font:14px/1 system-ui; pointer-events:none; }
+  .up { top:8px; left:50%; transform:translateX(-50%); } .down { bottom:8px; left:50%; transform:translateX(-50%); }
+  .left,.right { top:50%; transform:translateY(-50%); } .left { left:8px; } .right { right:8px; }
+  .knob { position:absolute; width:32px; height:32px; border-radius:50%; background:var(--gold); border:2px solid #a87b29; box-shadow:0 2px 3px #533a161a; left:50%; top:50%; transform:translate(-50%,-50%); pointer-events:none; }
+  .posture { display:flex; gap:8px; flex-wrap:wrap; } .posture button { flex:1 1 auto; }
+  [data-call="robot.stop"] { border-color:#c89b70; } [data-call="robot.shutdown"] { color:#9a3930; }
+  .action-row { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:8px; align-items:end; }
+  .action-row + .action-row { margin-top:10px; } .action-row label { display:grid; gap:3px; font-size:13px; color:var(--quiet); }
+  .action-row select { width:100%; font-size:16px; } #play { touch-action:none; -webkit-touch-callout:none; user-select:none; }
+  .service-card { grid-column:1/-1; }
+  .service-rows { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,268px),1fr)); gap:12px 24px; }
+  .service-rows > div { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:3px 10px; align-items:center; }
+  .service-rows button { grid-column:2; grid-row:1/3; }
+  .service-rows small { color:var(--quiet); overflow-wrap:anywhere; }
+  .numbers { grid-column:1/-1; } table { border-collapse:collapse; width:100%; font-variant-numeric:tabular-nums; }
+  th,td { border-bottom:1px solid var(--line); padding:6px 0; font-size:13px; }
+  th { font-weight:500; text-align:left; color:var(--quiet); white-space:nowrap; padding-right:8px; }
+  td { text-align:right; overflow-wrap:anywhere; }
+  details { margin-top:12px; } summary { cursor:pointer; font-weight:650; min-height:44px; align-content:center; }
+  details > :not(summary) { margin-top:12px; } .tech { overflow-wrap:anywhere; font-size:13px; }
+  #raw { flex:1 1 220px; max-width:100%; font:16px monospace; }
+  pre { margin:0; padding:10px; height:14rem; overflow:auto; border-radius:8px; background:var(--fill); font:12px/1.5 monospace; white-space:pre-wrap; overflow-wrap:anywhere; }
+  @media (max-width:700px) { main { grid-template-columns:minmax(0,1fr); } .numbers { grid-column:auto; } .pads { gap:12px; } }
+  @media (orientation:landscape) and (max-height:540px) and (min-width:540px) {
+    body { padding-top:6px; } header { padding-bottom:8px; } main { grid-template-columns:minmax(0,1.15fr) minmax(0,1fr); gap:8px; }
+    section { padding:10px; } .numbers { grid-column:1/-1; } #pad-move { max-width:116px; } .view { max-width:min(100%,95vh); margin:auto; }
+  }
+  @media (pointer:coarse) { .keyboard { display:none; } }
+</style>
+
+<header>
+  <span class="mark" aria-hidden="true"><svg viewBox="0 0 40 40" width="34" height="34" fill="none"><path d="M7 23c4 1 6-1 9-4a8 8 0 1 1 15-2l5 2-6 3c-1 7-6 11-13 10S7 28 7 23Z" fill="#fff9df" stroke="#503d28" stroke-width="2.2" stroke-linejoin="round"/><circle cx="26" cy="15" r="1.6" fill="#503d28"/><path d="M13 25c2 2 6 2 9-1" stroke="#8c713e" stroke-width="1.7" stroke-linecap="round"/></svg></span>
+  <div><h1>躺平鸭遥控器</h1><p class="sub">局域网 · <span id="robot">等待连接机器人</span></p></div>
+  <button id="connect" class="primary">连接</button>
+</header>
+<div id="banner" hidden></div>
+<main>
+  <section>
+    <div class="section-head"><h2>实时画面</h2><div class="status" role="status"><span id="state" class="pill">未连接</span><span id="dcstate" class="pill dim">控制未连接</span></div></div>
+    <div class="view"><div id="videobox"><video id="video" aria-label="机器人摄像头画面，拖动画面控制视线" autoplay muted playsinline></video><svg id="boxes" preserveAspectRatio="none" aria-hidden="true"></svg></div>
+      <div id="video-empty"><svg aria-hidden="true" viewBox="0 0 32 24" width="32" height="24" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="4" width="20" height="16" rx="4"/><path d="m22 10 7-4v12l-7-4z" stroke-linejoin="round"/></svg><span>等待摄像头画面</span></div>
+    </div>
+    <div class="stats"><span><b>帧率</b> <span id="fps">–</span></span><span><b>往返延迟</b> <span id="rtt">–</span></span><span><b>码率</b> <span id="bitrate">–</span></span><span><b>丢包</b> <span id="loss">–</span></span><span><b>鸭子检测</b> <span id="detections">–</span></span><span id="gaze" class="pill warn" hidden>已到转头极限</span></div>
+    <p class="hint">拖动画面，让机器人看向指尖。</p>
+  </section>
+  <section><h2>行走控制</h2><div class="pads">
+    <div class="pad-group"><div class="pad-label">移动摇杆</div><div class="pad" id="pad-move" role="group" aria-label="前进、后退和左右平移"><span class="dir up" aria-hidden="true">↑</span><span class="dir down" aria-hidden="true">↓</span><span class="dir left" aria-hidden="true">←</span><span class="dir right" aria-hidden="true">→</span><div class="knob" id="knob-move"></div></div></div>
+    <div class="pad-group"><div class="pad-label">转向摇杆</div><div class="pad" id="pad-turn" role="group" aria-label="左右转向"><span class="dir left" aria-hidden="true">←</span><span class="dir right" aria-hidden="true">→</span><div class="knob" id="knob-turn"></div></div></div>
+    </div><p class="hint">左手移动，右手转向；松开摇杆即回中。</p><p class="hint keyboard">键盘：W / S 前后，A / D 平移，Q / E 转向，也可用方向键。</p>
+  </section>
+  <section class="service-card" aria-labelledby="service-heading">
+    <div class="section-head"><h2 id="service-heading">整机服务</h2><button id="service-refresh" disabled>刷新状态</button></div>
+    <div class="service-rows">
+      <div><strong>运动服务 · robotd</strong><small id="service-robot">尚未读取</small><button id="service-start" disabled>启动 robotd</button></div>
+      <div><strong>行走与手柄</strong><small id="service-pad">尚未读取</small><button id="service-enable" disabled>启用整机服务</button></div>
+    </div>
+    <p class="hint" id="service-note" role="status">请先点「连接」读取服务状态。</p>
+  </section>
+  <section><h2>姿态控制</h2><div class="posture">
+    <button data-call="robot.enable" data-params='{"on":true,"toggle":true}'>上力 / 卸力</button><button data-call="robot.init">初始化</button><button data-call="robot.relax">放松</button>
+    <button data-call="robot.stop" data-confirm="清空当前运动指令？这不会切断舵机电源。">停止</button><button data-call="robot.shutdown" data-confirm="确定关闭机器人电源吗？">关机</button>
+    </div><p class="hint">上力前请确认已完成标定。「停止」只清空指令，不会给舵机断电。</p>
+  </section>
+  <section><h2>动作与声音</h2>
+    <div class="action-row"><label>选择动作<select id="skill"><option value="sit_toggle">坐下 / 站起</option><option value="ground_pick">低头叼取</option><option value="kick_left">左踢</option><option value="kick_right">右踢</option><option value="roulade">翻滚</option></select></label><button id="do">执行动作</button></div>
+    <div class="action-row"><label>选择声音<select id="sound"><option value="chirp">鸣叫</option><option value="greet">问候</option><option value="inquire">询问</option><option value="alarm">警觉</option><option value="peck">啄食</option><option value="coo">咕咕</option><option value="wheee">滑音（长按）</option></select></label><button id="play">播放声音</button></div><p class="hint">滑音：按住播放，松开结束。</p>
+  </section>
+  <section class="numbers"><h2>机器人状态</h2><table>
+    <tr><th>运动模式</th><td id="t-mode">–</td></tr><tr><th>运动策略</th><td id="t-policy">–</td></tr><tr><th>控制频率</th><td id="t-loop">–</td></tr><tr><th>安全状态</th><td id="t-safety">–</td></tr><tr><th>请求速度</th><td id="t-requested">–</td></tr><tr><th>实际指令速度</th><td id="t-applied">–</td></tr><tr><th>健康状态</th><td id="t-health">–</td></tr><tr><th>电池</th><td id="t-battery">–</td></tr><tr><th>温度</th><td id="t-temps">–</td></tr>
+    </table></section>
+</main>
+<details><summary>连接信息与调试日志</summary>
+  <p class="tech"><b>信令地址：</b><span id="signalling"></span> · <span id="release">版本未知</span> · <span id="api">接口版本未知</span></p>
+  <div class="row"><button data-call="net.connect" data-params='{"ssid":"x","psk":"y"}'>配置网络（此通道拒绝）</button><button data-call="system.pairingPin">读取配对码（此通道拒绝）</button></div>
+  <div class="row"><input id="raw" aria-label="原始接口请求" type="text" spellcheck="false" value='{"jsonrpc":"2.0","id":99,"method":"robot.health"}'><button id="send">发送请求</button></div>
+  <pre id="log" aria-label="原始通信日志"></pre>
+</details>
+
+<script>
+"use strict";
+
+// ── what the robot filled in ───────────────────────────────────────────────────
+//
+// mediad replaces both tokens as it serves this page (`web.rs`), so neither the port nor the API
+// version has a second home. NaN means nobody substituted them — this page was opened from a
+// checkout rather than served by a robot — and that fact is load-bearing twice below: it picks the
+// right diagnosis for a signalling port that does not answer, and it is the only case in which the
+// version banner can fire at all, since a page served by a robot ships with that robot's release.
+const SERVED_PORT = Number("{{SIGNALLING_PORT}}");
+const SERVED_API = Number("{{API_VERSION}}");
+const SERVED_BY_ROBOT = Number.isFinite(SERVED_PORT);
+const SIGNALLING_PORT = SERVED_BY_ROBOT ? SERVED_PORT : 8443;
+const SIGNALLING_URL = `ws://${location.hostname || "localhost"}:${SIGNALLING_PORT}`;
+
+// Full deflection, matching `padd`'s defaults rather than inventing a second set of numbers:
+// 0.3 m/s and 1.5 rad/s. The robot clamps what it must; these are what a stick at the stop means.
+const MAX_LINEAR = 0.3;
+const MAX_ANGULAR = 1.5;
+// Continuous intents are resent, not latched. `safety.deadman_ms` is 500, so 10 Hz has margin for
+// a link that hiccups without the robot deciding the client is gone.
+const INTENT_HZ = 10;
+// Where a drag on the picture aims: a point a metre in front of the trunk, moved within about a
+// half-metre box. The IK clamps and reports it, which is why this can be a generous guess rather
+// than a calibration.
+const LOOK = { x: 1.0, y: 0.7, z: 0.2, dz: 0.45 };
+
+const $ = (id) => document.getElementById(id);
+const logEl = $("log");
+
+function log(cls, ...parts) {
+  const line = document.createElement("div");
+  line.className = cls;
+  line.textContent = parts.join(" ");
+  logEl.append(line);
+  while (logEl.childElementCount > 400) logEl.firstElementChild.remove();
+  logEl.scrollTop = logEl.scrollHeight;
+}
+
+// Translations are display-only. Never substitute identifiers in messages sent to the robot.
+const statusLabels = new Map(Object.entries({
+  new:"准备连接", "connecting…":"连接中…", connecting:"连接中", signalling:"信令已连接",
+  negotiating:"协商连接中", connected:"已连接", disconnected:"连接中断", closed:"已断开", failed:"连接失败",
+  "no producer":"视频源未就绪", "no control channel":"控制未连接", "control open":"控制已连接", "control closed":"控制已断开",
+  walk:"步行", roller:"轮式", held:"保持姿态", sit:"坐姿", stand:"站姿", idle:"待机", limp:"已卸力",
+  fallen:"已跌倒", deadman:"指令超时", thermal:"温度保护", battery:"电池保护",
+  ground_pick:"低头叼取", kick_left:"左踢", kick_right:"右踢", roulade:"翻滚",
+  "no fresh camera frame":"摄像头画面未更新", "robotd unavailable":"运动服务未就绪",
+  "robotd did not confirm request":"运动服务未确认请求", "no telemetry":"未收到状态数据",
+  "invalid telemetry reply":"状态数据无效", "already subscribed":"已订阅状态数据",
+  "not available on the LAN console":"此操作不能通过局域网遥控执行"
+}));
+const labelOf = value => statusLabels.get(value) || value;
+function setState(text, cls = "pill") { $("state").textContent = labelOf(text); $("state").className = cls + " pill"; }
+function setDc(text, cls = "dim") { $("dcstate").textContent = labelOf(text); $("dcstate").className = cls + " pill"; }
+
+function banner(html) { $("banner").innerHTML = html; $("banner").hidden = false; }
+
+// ── signalling ─────────────────────────────────────────────────────────────────
+
+let ws = null, pc = null, sessionId = null, control = null;
+
+function send(msg) {
+  log("out", "→", JSON.stringify(msg));
+  ws.send(JSON.stringify(msg));
+}
+
+$("signalling").textContent = SIGNALLING_URL;
+
+$("connect").onclick = () => {
+  if (ws) { ws.close(); return; }
+  ws = new WebSocket(SIGNALLING_URL);
+  setState("connecting…");
+
+  ws.onopen = () => { setState("signalling"); $("connect").textContent = "断开"; };
+  // The one failure two ports can produce, named in words rather than as `websocket error`. If this
+  // page arrived from the robot, the robot is up and reachable and one of its two ports is not —
+  // which is a firewall between them far more often than it is mediad, since mediad serves both.
+  ws.onerror = () => log("bad", SERVED_BY_ROBOT
+    ? `信令端口 ${SIGNALLING_PORT} 未响应，请检查机器人图传服务和局域网连接。`
+    : `信令地址 ${SIGNALLING_URL} 未响应。请使用浏览器打开机器人局域网 IP 的 8080 端口。`);
+  ws.onclose = () => {
+    setState("closed", "bad"); setDc("no control channel");
+    $("connect").textContent = "连接";
+    $("video-empty").hidden = false;
+    ws = null; sessionId = null; control = null;
+    stopTelemetry();
+    if (pc) { pc.close(); pc = null; }
+  };
+
+  ws.onmessage = async (event) => {
+    const msg = JSON.parse(event.data);
+    // Skip the noisy ones so the log stays readable.
+    if (msg.type !== "peerStatusChanged") log("in", "←", event.data.slice(0, 400));
+
+    switch (msg.type) {
+      case "welcome":
+        // The server assigns us an id, then we ask who is producing. `list` takes no fields.
+        send({ type: "list" });
+        break;
+
+      case "list": {
+        const producer = msg.producers && msg.producers[0];
+        if (!producer) {
+          log("bad", "没有可用视频源，请检查机器人的摄像头和图传服务。");
+          setState("no producer", "bad");
+          return;
+        }
+        // The producer's `meta` names the robot before a session exists — `mediad/src/producer.rs`
+        // is what puts it there. Shown straight away, so the header is filled in before the
+        // datachannel opens and re-filled from `system.info` and `hello` when it does.
+        const meta = producer.meta || {};
+        log("dim", "视频源：", producer.id, JSON.stringify(meta));
+        if (meta.name) $("robot").textContent = meta.name;
+        if (meta.release) $("release").textContent = meta.release;
+        if (meta.api_version) $("api").textContent = `接口 v${meta.api_version}`;
+        // No `offer`, so the producer offers and we answer. That is the direction webrtcsink
+        // wants: it knows what it is sending.
+        send({ type: "startSession", peerId: producer.id });
+        break;
+      }
+
+      case "sessionStarted":
+        sessionId = msg.sessionId;
+        setState("negotiating");
+        newPeerConnection();
+        break;
+
+      // `peer` carries either an sdp or an ice, flattened alongside sessionId — the shapes are
+      // `{type:"peer", sessionId, sdp:{type:"offer"|"answer", sdp}}` and
+      // `{type:"peer", sessionId, ice:{candidate, sdpMLineIndex}}`. Getting these wrong is the
+      // one mistake that produces silence rather than an error, so they are read off
+      // net/webrtc/protocol rather than guessed.
+      case "peer":
+        if (msg.sdp) {
+          await pc.setRemoteDescription(msg.sdp);
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+          send({ type: "peer", sessionId, sdp: { type: "answer", sdp: answer.sdp } });
+        } else if (msg.ice) {
+          await pc.addIceCandidate({
+            candidate: msg.ice.candidate,
+            sdpMLineIndex: msg.ice.sdpMLineIndex,
+          });
+        }
+        break;
+
+      case "endSession":
+        log("dim", "机器人已结束本次连接");
+        $("video-empty").hidden = false;
+        if (pc) { pc.close(); pc = null; }
+        setState("signalling"); setDc("no control channel");
+        stopTelemetry();
+        break;
+
+      case "error":
+        log("bad", "服务返回错误：", msg.details);
+        break;
+    }
+  };
+};
+
+function newPeerConnection() {
+  // No ICE servers: this is a LAN client talking to a robot on the same network, which is the
+  // case §3 exists for. Reaching a robot elsewhere goes through the bridge (§7) and would need
+  // STUN, which is that design's problem rather than this page's.
+  pc = new RTCPeerConnection();
+
+  pc.ontrack = (event) => {
+    log("dim", "媒体轨道：", event.track.kind);
+    $("video").srcObject = event.streams[0];
+  };
+
+  // Take the box's shape from the stream rather than assuming landscape. `loadedmetadata` is the
+  // first point the dimensions are known, and `resize` covers a stream that changes shape while
+  // playing — which a `--rotate` change on the robot does, without the page reloading.
+  const fitVideoBox = () => {
+    // `onVideoInfo` owns the sizing when the camera is mounted off upright.
+    if (mountRotation) return;
+    const { videoWidth: w, videoHeight: h } = $("video");
+    sizeVideoBox(w, h);
+  };
+  $("video").addEventListener("loadedmetadata", fitVideoBox);
+  $("video").addEventListener("resize", fitVideoBox);
+
+  pc.onicecandidate = (event) => {
+    if (!event.candidate) return;
+    send({
+      type: "peer",
+      sessionId,
+      ice: {
+        candidate: event.candidate.candidate,
+        sdpMLineIndex: event.candidate.sdpMLineIndex,
+      },
+    });
+  };
+
+  pc.onconnectionstatechange = () => {
+    setState(pc.connectionState, pc.connectionState === "failed" ? "bad" : "pill");
+  };
+
+  // **The robot creates the datachannel, so we receive it.** mediad calls
+  // `create-data-channel` on each consumer's webrtcbin rather than waiting for the peer, so a
+  // client that opens nothing still gets a control surface — and a client that opens its own
+  // would get a second, unrouted channel.
+  pc.ondatachannel = (event) => {
+    control = event.channel;
+    log("dim", "数据通道：", control.label);
+    control.onopen = () => { setDc("control open", "in"); startTelemetry(); };
+    control.onclose = () => {
+      setDc("control closed", "bad");
+      stopTelemetry();
+      // The detector's boxes came down this channel; with it gone they are stale by definition.
+      clearDetections("–");
+    };
+    control.onmessage = (e) => onControl(e.data);
+  };
+}
+
+// ── JSON-RPC over the control channel ──────────────────────────────────────────
+//
+// Ids are handed out here and answers are matched to them, which is what lets a caller `await` one.
+// A line with no id is a notification — `robot.state` is the only one that streams today — and it
+// goes to the telemetry panel rather than to a pending promise.
+
+let nextId = 1;
+const inflight = new Map();
+
+function open() { return control && control.readyState === "open"; }
+
+// **`quiet` is what keeps the log readable.** A twist at 10 Hz and a health poll every two seconds
+// are the page working, not something a person did — logging their requests and their answers would
+// bury the one line anybody opens this drawer to read. Errors are logged whatever `quiet` says.
+function call(method, params = {}, quiet = false, timeoutMs = 10_000) {
+  if (!open()) {
+    log("bad", "控制通道尚未连接");
+    return Promise.reject(new Error("控制通道尚未连接"));
+  }
+  const id = nextId++;
+  const line = JSON.stringify({ jsonrpc: "2.0", id, method, params });
+  if (!quiet) log("out", "控制 →", line);
+  control.send(line);
+  return new Promise((resolve, reject) => {
+    inflight.set(id, { resolve, reject, quiet });
+    // Not a budget on the robot's behalf — a promise nobody settles is a leak, and a method that
+    // never answers is worth seeing rather than a panel that quietly stopped updating.
+    setTimeout(() => {
+      if (inflight.delete(id)) reject(new Error(`${method} 未响应`));
+    }, timeoutMs);
+  });
+}
+
+// Fire-and-forget, for the continuous intents: a twist resent at 10 Hz does not want a promise per
+// frame, and its answer carries nothing a knob can show. The id is still registered, so the reply it
+// produces is recognised as this rather than logged as an answer to something nobody asked.
+function tell(method, params) {
+  if (!open()) return;
+  const id = nextId++;
+  inflight.set(id, { quiet: true });
+  setTimeout(() => inflight.delete(id), 10_000);
+  control.send(JSON.stringify({ jsonrpc: "2.0", id, method, params }));
+}
+
+function onControl(data) {
+  let msg;
+  try { msg = JSON.parse(data); } catch { log("bad", "无法解析控制消息：", data); return; }
+
+  // No id is a notification, and `robot.state` is the only one that streams today. Anything else
+  // arriving this way is worth seeing in full rather than summarised.
+  if (msg.id === undefined || msg.id === null) {
+    if (msg.method === "robot.state") { onState(msg.params); return; }
+    // How far the camera is mounted from upright. Sent once when the channel opens.
+    if (msg.method === "media.video") { onVideoInfo(msg.params); return; }
+    // The duck detector, a couple of times a second. Not logged: it streams, and a line per
+    // sighting would bury everything a person opened the drawer to read.
+    if (msg.method === "media.detections") { onDetections(msg.params); return; }
+    log("in", "控制 ←", data.slice(0, 400));
+    return;
+  }
+
+  const waiting = inflight.get(msg.id);
+  if (!waiting) { log("in", "控制 ←", data.slice(0, 400)); return; }
+  inflight.delete(msg.id);
+
+  if (msg.error) {
+    log("bad", "请求失败：", labelOf(msg.error.message) || "机器人拒绝了请求", data.slice(0, 400));
+    if (waiting.reject) waiting.reject(msg.error);
+    return;
+  }
+  if (!waiting.quiet) log("in", "控制 ←", data.slice(0, 400));
+  if (waiting.resolve) waiting.resolve(msg.result);
+}
+
+// ── who this robot is, and whether we agree about the API ──────────────────────
+//
+// Sent when the channel opens rather than clicked: a header that needs a button pressed to fill in
+// is a header nobody reads.
+
+async function identify() {
+  try {
+    // `0` when this page was not served by a robot: it genuinely does not know which version it
+    // speaks, and claiming the robot's own would make the comparison below meaningless. A
+    // difference is reported and served either way — a robot refuses a call it does not know, not a
+    // version it does not share.
+    const hello = await call("hello", { api_version: SERVED_API || 0 });
+    $("api").textContent = `接口 v${hello.api_version}`;
+    if (hello.daemon_version) {
+      $("release").textContent = hello.revision
+        ? `${hello.daemon_version} (${hello.revision.slice(0, 7)})`
+        : `${hello.daemon_version}`;
+    }
+    // **A version difference is a banner, not a locked door.** Everything below keeps working, and
+    // the calls that a difference actually breaks fail with a message naming the method. A page
+    // served by a robot ships with that robot's release, so this can only fire for a page opened
+    // from a checkout — which is exactly the case worth saying out loud.
+    if (SERVED_API && hello.api_version !== SERVED_API) {
+      banner(`网页接口为 v${SERVED_API}，机器人接口为 v${hello.api_version}。不支持的请求将由机器人拒绝。请从机器人打开遥控器，以使用匹配的版本。`);
+    } else if (!SERVED_BY_ROBOT) {
+      banner("当前为单独打开的网页，无法核对接口版本。请从机器人的 8080 端口打开遥控器。");
+    }
+  } catch (e) {
+    log("bad", "接口握手失败：", e.message || JSON.stringify(e));
+  }
+
+  try {
+    const info = await call("system.info");
+    if (info.name) $("robot").textContent = info.name;
+    $("robot").title = info.serial ? `序列号：${info.serial}` : "此主板未报告序列号";
+  } catch (e) {
+    log("bad", "读取设备信息失败：", e.message || JSON.stringify(e));
+  }
+}
+
+// ── telemetry ──────────────────────────────────────────────────────────────────
+
+let healthTimer = null, statsTimer = null;
+
+function startTelemetry() {
+  serviceOperation("status");
+  identify();
+  // **Asked, not waited for.** The robot also pushes this when the channel appears, which races
+  // this page's datachannel and loses — the picture then stays sideways with nothing in the log to
+  // say why. Asking once the channel is open cannot arrive too early.
+  call("media.video", {}, true).then(onVideoInfo).catch(() => {});
+  // 2 Hz: enough to watch a robot, and decimation is server-side and per-subscriber, so this costs
+  // the robot a twenty-fifth of what a digital twin at 50 Hz would.
+  call("robot.subscribe", { hz: 2 }, true).catch(() => {});
+  poll();
+  healthTimer = setInterval(poll, 2000);
+  statsTimer = setInterval(readStats, 1000);
+}
+
+function stopTelemetry() {
+  resetServices();
+  clearInterval(healthTimer); healthTimer = null;
+  clearInterval(statsTimer); statsTimer = null;
+  // Rejected rather than dropped: a promise that is merely forgotten leaves its awaiting caller
+  // hanging for the life of the page, which is how a reconnect ends up with two of everything.
+  for (const [id, waiting] of inflight) {
+    if (waiting.reject) waiting.reject(new Error("控制通道已关闭"));
+    inflight.delete(id);
+  }
+  lastStats = null;
+}
+
+// `robot.health` and `robot.mode` are calls rather than stream fields, and neither is on the frame:
+// the mode is what the loop is running (walk or roller) and the health row is where anything wrong
+// gets named — a hot servo, a flat pack, a bus that stopped answering.
+async function poll() {
+  if (!open()) return;
+  try {
+    const mode = await call("robot.mode", {}, true);
+    $("t-mode").textContent = labelOf(mode.mode) || "–";
+  } catch { /* logged by `call` */ }
+  try {
+    const health = await call("robot.health", {}, true);
+    const verdict = health.healthy ? "正常" : (health.degraded ? "降级运行" : "异常");
+    $("t-health").textContent = health.reason ? `${verdict} — ${labelOf(health.reason)}` : verdict;
+    $("t-health").className = health.healthy ? "" : (health.degraded ? "warn" : "bad");
+    // Absent is *not known yet* — the first second after startup, or a bus that cannot answer —
+    // and rendering it as an empty pack would be a lie a reader acts on.
+    $("t-battery").textContent = health.battery
+      ? `${health.battery.volts.toFixed(2)} V · ${Math.round(health.battery.percent)}%`
+      : "尚未读取";
+    const motors = health.motors
+      ? `${health.motors.max_c.toFixed(0)} °C ${health.motors.hottest}` : null;
+    const cpu = health.cpu_temp_c !== undefined && health.cpu_temp_c !== null
+      ? `${health.cpu_temp_c.toFixed(0)} °C 主板` : null;
+    $("t-temps").textContent = [motors, cpu].filter(Boolean).join(" · ") || "尚未读取";
+  } catch { /* logged by `call` */ }
+}
+
+function onState(state) {
+  if (!state) return;
+  $("t-policy").textContent = labelOf(state.policy) || "–";
+  const loop = state.loop || {};
+  $("t-loop").textContent = `${(loop.hz || 0).toFixed(1)} Hz · 漏周期 ${loop.missed || 0} 次`;
+
+  const safety = state.safety || {};
+  const flags = [safety.fallen ? "fallen" : null, safety.limp ? "limp" : null].filter(Boolean);
+  $("t-safety").textContent = flags.length ? flags.map(labelOf).join(" · ") : "直立";
+  $("t-safety").className = flags.length ? "bad" : "";
+
+  const twist = (v) => v ? `${v[0].toFixed(2)} ${v[1].toFixed(2)} ${v[2].toFixed(2)}` : "–";
+  const move = state.move || {};
+  $("t-requested").textContent = twist(move.requested);
+  // The reason a limit applied, named rather than left to be inferred from two rows that differ:
+  // "the stick is forward and the robot is still" is unreadable without it.
+  const limited = (move.limited_by || []).map(labelOf).join("、");
+  $("t-applied").textContent = limited ? `${twist(move.applied)} — ${limited}` : twist(move.applied);
+  $("t-applied").className = limited ? "warn" : "";
+}
+
+// ── link quality ───────────────────────────────────────────────────────────────
+//
+// A stream that degrades is otherwise a picture that looks worse and a log that says nothing.
+
+let lastStats = null;
+
+async function readStats() {
+  if (!pc) return;
+  const report = await pc.getStats();
+  let inbound = null, pair = null;
+  report.forEach((s) => {
+    if (s.type === "inbound-rtp" && s.kind === "video") inbound = s;
+    if (s.type === "candidate-pair" && s.nominated) pair = s;
+  });
+  if (inbound) {
+    if (lastStats && inbound.timestamp > lastStats.timestamp) {
+      const seconds = (inbound.timestamp - lastStats.timestamp) / 1000;
+      const bits = (inbound.bytesReceived - lastStats.bytesReceived) * 8;
+      $("bitrate").textContent = `${Math.round(bits / seconds / 1000)} kbps`;
+      const lost = (inbound.packetsLost ?? 0) - (lastStats.packetsLost ?? 0);
+      const got = (inbound.packetsReceived ?? 0) - (lastStats.packetsReceived ?? 0);
+      const share = got + lost > 0 ? (100 * lost) / (got + lost) : 0;
+      $("loss").textContent = `${share.toFixed(1)}%`;
+      $("loss").className = share > 2 ? "bad" : "";
+    }
+    $("fps").textContent = inbound.framesPerSecond !== undefined
+      ? `${Math.round(inbound.framesPerSecond)}` : "–";
+    lastStats = inbound;
+  }
+  if (pair && pair.currentRoundTripTime !== undefined) {
+    $("rtt").textContent = `${Math.round(pair.currentRoundTripTime * 1000)} ms`;
+  }
+}
+
+// ── driving ────────────────────────────────────────────────────────────────────
+//
+// One twist, written by the keys and by both pads, resent at a fixed rate while it is non-zero and
+// once more when it returns to zero. The robot's deadman stops it if the sending stops — that is
+// what makes a dropped link safe — but an explicit zero stops it now rather than in half a second.
+
+const twist = { vx: 0, vy: 0, vyaw: 0 };
+const keys = new Set();
+let sending = false;
+
+function keyTwist() {
+  const held = (...names) => names.some((name) => keys.has(name));
+  const axis = (positive, negative) => (held(...positive) ? 1 : 0) - (held(...negative) ? 1 : 0);
+  return {
+    vx: axis(["w", "arrowup"], ["s", "arrowdown"]) * MAX_LINEAR,
+    vy: axis(["a"], ["d"]) * MAX_LINEAR,
+    vyaw: axis(["q", "arrowleft"], ["e", "arrowright"]) * MAX_ANGULAR,
+  };
+}
+
+const padTwist = { vx: 0, vy: 0, vyaw: 0 };
+
+function refreshTwist() {
+  const fromKeys = keyTwist();
+  // The pads win where they are held, because a pad at rest is 0 and adding the two would make a
+  // key held while a pad is pushed produce a velocity neither asked for.
+  twist.vx = padTwist.vx || fromKeys.vx;
+  twist.vy = padTwist.vy || fromKeys.vy;
+  twist.vyaw = padTwist.vyaw || fromKeys.vyaw;
+
+  const moving = twist.vx || twist.vy || twist.vyaw;
+  if (moving) { sending = true; return; }
+  if (sending) { sending = false; tell("robot.move", { vx: 0, vy: 0, vyaw: 0 }); }
+}
+
+setInterval(() => {
+  if (sending) tell("robot.move", { vx: twist.vx, vy: twist.vy, vyaw: twist.vyaw });
+}, 1000 / INTENT_HZ);
+
+addEventListener("keydown", (event) => {
+  // Keys are the robot's while nothing text-shaped has focus — the raw box in the drawer is a
+  // text field, and typing `robot.mode` into it should not walk the robot across the room. The
+  // optional call is for a keydown whose target is the document itself, which has no `matches`.
+  if (event.target?.matches?.("input, textarea, select")) return;
+  const key = event.key.toLowerCase();
+  if (!["w", "a", "s", "d", "q", "e", "arrowup", "arrowdown", "arrowleft", "arrowright"].includes(key)) return;
+  event.preventDefault();
+  keys.add(key);
+  refreshTwist();
+});
+addEventListener("keyup", (event) => { keys.delete(event.key.toLowerCase()); refreshTwist(); });
+// A key held while the page loses focus would otherwise stay held for as long as the tab is away.
+addEventListener("blur", () => { keys.clear(); refreshTwist(); });
+
+// A pad is a pointer inside a box: the fraction of the way from the centre to each edge, clamped,
+// with the knob drawn where the finger is so a stick that is not centred is visible rather than
+// inferred from the robot moving.
+function wirePad(pad, knob, onMove) {
+  const clamp = (v) => Math.max(-1, Math.min(1, v));
+  const read = (event) => {
+    const box = pad.getBoundingClientRect();
+    return {
+      x: clamp((2 * (event.clientX - box.left)) / box.width - 1),
+      y: clamp((2 * (event.clientY - box.top)) / box.height - 1),
+    };
+  };
+  const draw = (x, y) => {
+    knob.style.left = `${50 + 50 * x}%`;
+    knob.style.top = `${50 + 50 * y}%`;
+  };
+  pad.addEventListener("pointerdown", (event) => {
+    pad.setPointerCapture(event.pointerId);
+    const at = read(event);
+    draw(at.x, at.y); onMove(at);
+  });
+  pad.addEventListener("pointermove", (event) => {
+    if (!pad.hasPointerCapture(event.pointerId)) return;
+    const at = read(event);
+    draw(at.x, at.y); onMove(at);
+  });
+  const release = () => { draw(0, 0); onMove({ x: 0, y: 0 }); };
+  pad.addEventListener("pointerup", release);
+  pad.addEventListener("pointercancel", release);
+}
+
+wirePad($("pad-move"), $("knob-move"), (at) => {
+  // Up is forward, and `vy` is positive to the left — the trunk frame the protocol fixes, stated
+  // once in `duck-ipc-proto` so no consumer has to rediscover it.
+  padTwist.vx = -at.y * MAX_LINEAR;
+  padTwist.vy = -at.x * MAX_LINEAR;
+  refreshTwist();
+});
+
+wirePad($("pad-turn"), $("knob-turn"), (at) => {
+  padTwist.vyaw = -at.x * MAX_ANGULAR;
+  refreshTwist();
+});
+
+// ── looking ────────────────────────────────────────────────────────────────────
+//
+// A drag on the picture is a point in the trunk frame, and `robot.look` solves the IK for it — so
+// this page never has to know which way a positive head yaw turns. `clamped` in the reply is the
+// robot saying the point is beyond the head's reach; shown, because a gaze that stopped following
+// the pointer with nothing said reads as a broken page.
+
+const video = $("video");
+video.addEventListener("playing", () => { $("video-empty").hidden = true; });
+video.addEventListener("emptied", () => { $("video-empty").hidden = false; });
+let looking = false;
+let lookAt = null;
+
+video.addEventListener("pointerdown", (event) => {
+  video.setPointerCapture(event.pointerId);
+  looking = true;
+  aim(event);
+});
+video.addEventListener("pointermove", (event) => { if (looking) aim(event); });
+const stopLooking = () => { looking = false; lookAt = null; $("gaze").hidden = true; };
+video.addEventListener("pointerup", stopLooking);
+video.addEventListener("pointercancel", stopLooking);
+
+// ── the camera is mounted sideways, and the robot does not rotate the pixels ───────────────────
+//
+// Rotating in the pipeline cost 145% of a core: `videoflip`'s buffers are ones the SoC's 2D engine
+// refuses, so the encoder converted every frame in software — 97 °C, the CPU throttled to 408 MHz,
+// 8 fps out of a 30 fps camera. Here the turn is a GPU transform and costs nothing.
+//
+// **The wrapper stays upright.** It is the space `aim` maps a drag from, and the space anything drawn
+// over the video would be in; only the <video> inside it turns. So nothing else on this page has to
+// know about the mount.
+let mountRotation = 0;
+
+function onVideoInfo({ width, height, rotate }) {
+  mountRotation = ((rotate % 360) + 360) % 360;
+  log("dim", `画面 ${width}×${height}，摄像头安装角 ${mountRotation}°`);
+
+  const quarter = mountRotation === 90 || mountRotation === 270;
+  const [uw, uh] = quarter ? [height, width] : [width, height];
+  sizeVideoBox(uw, uh);
+  $("video").className = mountRotation ? `turn${mountRotation}` : "";
+}
+
+// The wrapper's size, and the only place it is set. Its **width is always definite** so that
+// `aspect-ratio` can derive the height from it: a block box with `width: auto` fills its column and
+// ignores the ratio entirely, which is how a 9:16 picture used to end up in a 16:9 box. Portrait is
+// capped by height instead of filling the column, or a tall picture pushes the rest of the page off
+// the screen.
+const PORTRAIT_HEIGHT = "min(70vh, 80vw)";
+
+function sizeVideoBox(uw, uh) {
+  if (!uw || !uh) return;
+  const box = $("videobox");
+  box.style.aspectRatio = `${uw} / ${uh}`;
+  box.style.width = uh > uw ? `calc(${PORTRAIT_HEIGHT} * ${uw} / ${uh})` : "100%";
+}
+
+// ── the duck detector's boxes ──────────────────────────────────────────────────
+//
+// Coordinates arrive in the *upright* frame, which is the wrapper's own space — so these boxes need
+// to know nothing about the mount rotation, and neither does `aim` below.
+let detectionsStale = null;
+
+// **Boxes expire.** At 2 Hz, two and a half seconds of silence means the detector stopped — turned
+// off in `robotctl configure`, or mediad restarted — and the alternative to clearing is the last
+// duck it saw painted on the video for ever, which looks exactly like a duck that is still there.
+const DETECTION_TIMEOUT_MS = 2500;
+
+function clearDetections(reason) {
+  $("boxes").replaceChildren();
+  const detail = $("detections");
+  if (detail) detail.textContent = reason;
+}
+
+function onDetections({ width, height, boxes, took_ms }) {
+  clearTimeout(detectionsStale);
+  detectionsStale = setTimeout(() => clearDetections("–"), DETECTION_TIMEOUT_MS);
+
+  const svg = $("boxes");
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+
+  // Rebuilt rather than diffed: two frames a second, a handful of boxes, and a diff would be more
+  // code than it saves.
+  svg.replaceChildren();
+  for (const b of boxes || []) {
+    const rect = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+    rect.setAttribute("x", b.x0);
+    rect.setAttribute("y", b.y0);
+    rect.setAttribute("width", Math.max(0, b.x1 - b.x0));
+    rect.setAttribute("height", Math.max(0, b.y1 - b.y0));
+    svg.appendChild(rect);
+
+    const label = document.createElementNS("http://www.w3.org/2000/svg", "text");
+    label.setAttribute("x", b.x0);
+    // Above the box, unless the box is at the top of the frame — a label off-screen is a label
+    // nobody reads.
+    label.setAttribute("y", b.y0 > 16 ? b.y0 - 4 : b.y1 + 14);
+    // **No number.** The quantised model's output tensor shares one scale with the box
+    // coordinates, so every real detection reads about 1.3 and a "confidence" of 1.3 is worse than
+    // no confidence at all. The count and the time are in the stats row, where they mean something.
+    label.textContent = "鸭子";
+    svg.appendChild(label);
+  }
+
+  const detail = $("detections");
+  if (detail) {
+    detail.textContent = boxes.length
+      ? `${boxes.length} 只（${took_ms.toFixed(0)} ms）`
+      : `未检出（${took_ms.toFixed(0)} ms）`;
+  }
+}
+
+function aim(event) {
+  const box = video.getBoundingClientRect();
+  const x = (2 * (event.clientX - box.left)) / box.width - 1;
+  const y = (2 * (event.clientY - box.top)) / box.height - 1;
+  lookAt = { x: LOOK.x, y: -x * LOOK.y, z: LOOK.z - y * LOOK.dz, neck_pitch: 0 };
+}
+
+// Its own timer rather than the twist's: a gaze and a velocity are separate intents, and one
+// stopping must not stop the other.
+setInterval(async () => {
+  if (!looking || !lookAt || !open()) return;
+  const point = lookAt;
+  try {
+    const result = await call("robot.look", point, true);
+    $("gaze").hidden = !result.clamped;
+  } catch { /* logged by `call` */ }
+}, 1000 / INTENT_HZ);
+
+// The service buttons use the controller channel but do not require robotd itself.
+const serviceMethods = {status:"duck.services.status",start:"duck.robotd.start",enable:"duck.services.enable"};
+let serviceEpoch=0, serviceBusy=false, serviceState=null;
+const unitLabel = value => ({active:"运行中",inactive:"未启动",failed:"启动失败",activating:"启动中",deactivating:"停止中"}[value] || value || "未知");
+function renderServices() {
+  const s=serviceState, ready=open() && !serviceBusy;
+  $("service-refresh").disabled=!ready;
+  $("service-start").disabled=!ready || !s?.hd1910 || s.changing || s.ready;
+  $("service-enable").disabled=!ready || !s?.hd1910 || s.changing;
+  $("service-robot").textContent=s ? unitLabel(s.robotd)+(s.pid ? " · PID "+s.pid : "")+(s.robotd==="active" && !s.ready ? " · 控制接口未就绪" : "") : "尚未读取";
+  $("service-pad").textContent=s ? "手柄："+unitLabel(s.padd)+" · "+(s.policy ? (s.walk_model || "已配置步态") : "尚未配置步态") : "尚未读取";
+}
+function resetServices() {
+  ++serviceEpoch; serviceBusy=false; serviceState=null; renderServices();
+  $("service-start").disabled=$("service-enable").disabled=$("service-refresh").disabled=true;
+  $("service-note").textContent="请先点「连接」读取服务状态。";
+}
+async function serviceOperation(kind) {
+  if(!open() || serviceBusy) return;
+  if(kind==="enable" && !confirm("关节映射和零位标定已完成，机器人已托稳并退出校零保持？首次启用可能重启运动服务。"))return;
+  const epoch=serviceEpoch, before=serviceState;
+  serviceBusy=true; renderServices(); $("service-note").textContent=kind==="status" ? "正在读取…" : "等待机器人启动服务…";
+  try {
+    const r=await call(serviceMethods[kind], kind==="enable" ? {confirmed:true} : {},kind==="status",kind==="status"?10000:95000);
+    if(epoch!==serviceEpoch)return;
+    if(!r || typeof r.hd1910!=="boolean")throw new Error("本机未返回服务状态");
+    serviceState=r;
+    $("service-note").textContent=r.msg || (r.changing ? "服务正在切换，请稍后刷新。" : !r.hd1910 ? "请先在装机工作台核对 HD-1910（2S）配置。" : "完成标定后再启用整机服务；启动服务和上力是两步。");
+    if(kind!=="status" && r.ready) {
+      if(!before?.ready || kind==="enable")call("robot.subscribe",{hz:2},true).catch(()=>{});
+      poll();
+    }
+  } catch(e) {
+    if(epoch!==serviceEpoch)return;
+    if(kind==="status")serviceState=null;
+    $("service-note").textContent=kind==="status" && e.code===-32601 ? "此版本不提供遥控服务管理。" : (labelOf(e.message)||"未收到回执")+"；可刷新状态。";
+  } finally {if(epoch===serviceEpoch){serviceBusy=false;renderServices();}}
+}
+$("service-refresh").onclick=()=>serviceOperation("status");
+$("service-start").onclick=()=>serviceOperation("start");
+$("service-enable").onclick=()=>serviceOperation("enable");
+
+// ── posture, skills, sounds ────────────────────────────────────────────────────
+
+for (const button of document.querySelectorAll("button[data-call]")) {
+  button.onclick = () => {
+    const confirmation = button.dataset.confirm;
+    // On `stop` and `shutdown` only. A confirm on either is what keeps `stop` from reading as an
+    // emergency stop: an e-stop is a thing you hit, and this is a request the robot may refuse.
+    if (confirmation && !confirm(confirmation)) return;
+    const params = button.dataset.params ? JSON.parse(button.dataset.params) : {};
+    call(button.dataset.call, params).catch(() => {});
+  };
+}
+
+$("do").onclick = () => call("robot.do", { skill: $("skill").value }).catch(() => {});
+
+// `wheee` is the held ride: `hold: true` keeps it going and the hold decays on its own if the trues
+// stop arriving, so a page that is closed mid-ride does not leave the robot going "wheee" forever.
+let riding = null;
+$("play").addEventListener("pointerdown", () => {
+  const tag = $("sound").value;
+  if (tag !== "wheee") { call("robot.sound", { tag }).catch(() => {}); return; }
+  call("robot.sound", { tag, hold: true }).catch(() => {});
+  riding = setInterval(() => tell("robot.sound", { tag: "wheee", hold: true }), 200);
+});
+const endRide = () => {
+  if (!riding) return;
+  clearInterval(riding); riding = null;
+  tell("robot.sound", { tag: "wheee", hold: false });
+};
+$("play").addEventListener("pointerup", endRide);
+$("play").addEventListener("pointercancel", endRide);
+addEventListener("blur", endRide);
+
+// ── the raw box ────────────────────────────────────────────────────────────────
+//
+// A whole line rather than a method and params, because what it is for is sending something this
+// page has no button for — including something malformed, to see what the robot says about it.
+
+$("send").onclick = () => {
+  if (!open()) { log("bad", "控制通道尚未连接"); return; }
+  const line = $("raw").value;
+  log("out", "控制 →", line);
+  control.send(line);
+};
+</script>
+</html>
